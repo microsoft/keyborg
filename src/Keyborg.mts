@@ -20,6 +20,14 @@ interface WindowWithKeyborg extends Window {
 
 let _lastId = 0;
 
+// How many live instances of this copy of keyborg each `__keyborg` slot has.
+// `refs` is shared with other copies, so only its keys tell whether the slot is
+// empty, but listing them on every dispose is slow when there are many. While
+// this copy has live instances, the slot is in use anyway, so the keys are listed
+// only when this count is 0. It can go below 0, when an instance is disposed after
+// its slot was cleared and made again.
+const _instanceCounts = new WeakMap<object, number>();
+
 export type KeyborgCallback = (isNavigatingWithKeyboard: boolean) => void;
 
 /**
@@ -253,13 +261,19 @@ export function createKeyborg(win: Window): Keyborg {
       const wkb = localWin?.__keyborg;
       if (wkb?.refs[id]) {
         delete wkb.refs[id];
-        if (Object.keys(wkb.refs).length === 0) {
+      } else if (process.env.NODE_ENV !== "production") {
+        console.error(`Keyborg instance ${id} is being disposed incorrectly.`);
+      }
+      if (wkb) {
+        // Also counts an instance whose ref is gone, because another copy that
+        // used the same id has removed it.
+        const count = (_instanceCounts.get(wkb) ?? 0) - 1;
+        _instanceCounts.set(wkb, count);
+        if (count <= 0 && Object.keys(wkb.refs).length === 0) {
           wkb.core.dispose();
           // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
           delete localWin!.__keyborg;
         }
-      } else if (process.env.NODE_ENV !== "production") {
-        console.error(`Keyborg instance ${id} is being disposed incorrectly.`);
       }
       callbacks.length = 0;
       core = undefined;
@@ -274,6 +288,10 @@ export function createKeyborg(win: Window): Keyborg {
       core,
       refs: { [id]: instance },
     };
+  }
+  const slot = kwin.__keyborg;
+  if (slot) {
+    _instanceCounts.set(slot, (_instanceCounts.get(slot) ?? 0) + 1);
   }
 
   return instance;
